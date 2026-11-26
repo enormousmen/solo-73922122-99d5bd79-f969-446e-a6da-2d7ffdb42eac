@@ -1,8 +1,11 @@
-"""Flask 本地演练页：链路切换（make-before-break）模拟。
+"""Flask 本地演练页：链路切换（make-before-break）模拟 + XOR 校验包排程。
 
 路由：
-  GET  /            演练页面
-  POST /api/simulate  提交参数，返回完整确定性时间线
+  GET  /            链路切换演练页面
+  POST /api/simulate  提交切换参数，返回完整确定性时间线
+  GET  /parity      XOR 校验包排程演练页面
+  POST /api/parity/schedule  校验包排程求解（无解返回 feasible=false）
+  POST /api/parity/replay    按指定丢包链路/起槽/长度回放排程
   GET  /api/health    健康检查（容器用）
 """
 
@@ -10,6 +13,11 @@ from __future__ import annotations
 
 from flask import Flask, jsonify, render_template, request
 
+from .scheduler import (
+    SchedulerValidationError,
+    build_schedule,
+    run_replay,
+)
 from .simulator import (
     DEFAULT_PACKETS,
     NEW_LINK_CAP,
@@ -94,6 +102,93 @@ def index():
         deadline_min=DEADLINE_MIN,
         deadline_max=DEADLINE_MAX,
     )
+
+
+# ------------------------------------------------- XOR 校验包排程演练
+
+# 排程页预置场景（成功排程 / 必然不可行，覆盖两条关键路径）
+PARITY_PRESETS = {
+    "feasible": {
+        "label": "场景A：两组数据，L=2 连续丢包可恢复",
+        "delay_l1_ms": 100,
+        "delay_l2_ms": 150,
+        "max_burst": 2,
+        "groups": [
+            {"deadline_ms": 2000, "packets": [
+                {"link": "L1", "slot": 2, "payload": "AAA"},
+                {"link": "L2", "slot": 4, "payload": "BBB"},
+                {"link": "L1", "slot": 5, "payload": "CCC"},
+            ]},
+            {"deadline_ms": 3000, "packets": [
+                {"link": "L2", "slot": 10, "payload": "abc"},
+                {"link": "L1", "slot": 12, "payload": "def"},
+                {"link": "L2", "slot": 13, "payload": "ghi"},
+            ]},
+        ],
+    },
+    "infeasible": {
+        "label": "场景B：同链两包槽距过近，L=3 突发无法恢复",
+        "delay_l1_ms": 100,
+        "delay_l2_ms": 150,
+        "max_burst": 3,
+        "groups": [
+            {"deadline_ms": 2500, "packets": [
+                {"link": "L1", "slot": 3, "payload": "AAA"},
+                {"link": "L1", "slot": 4, "payload": "BBB"},
+                {"link": "L2", "slot": 8, "payload": "CCC"},
+            ]},
+        ],
+    },
+}
+
+
+@app.get("/parity")
+def parity_page():
+    return render_template(
+        "parity.html",
+        presets=PARITY_PRESETS,
+        slot_count=80,
+        slot_ms=50,
+        max_groups=6,
+        burst_min=1,
+        burst_max=4,
+    )
+
+
+@app.post("/api/parity/schedule")
+def parity_schedule():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "请求体必须是 JSON 对象"}), 400
+    try:
+        result = build_schedule(
+            delay_l1_ms=data.get("delay_l1_ms"),
+            delay_l2_ms=data.get("delay_l2_ms"),
+            max_burst=data.get("max_burst"),
+            groups_raw=data.get("groups"),
+        )
+    except SchedulerValidationError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify(result)
+
+
+@app.post("/api/parity/replay")
+def parity_replay():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("schedule"), dict):
+        return jsonify({"error": "请求体必须包含 schedule 对象"}), 400
+    loss = data.get("loss") or {}
+    try:
+        result = run_replay(
+            schedule=data["schedule"],
+            loss_link=(str(loss.get("link")).upper()
+                       if loss.get("link") not in (None, "") else None),
+            loss_start=int(loss.get("start", 0) or 0),
+            loss_len=int(loss.get("length", 0) or 0),
+        )
+    except (SchedulerValidationError, TypeError, ValueError) as exc:
+        return jsonify({"error": f"回放参数不合法：{exc}"}), 400
+    return jsonify(result)
 
 
 @app.get("/api/health")

@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XOR 校验包排程演练 · 连续丢包恢复沙盘</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header>
+  <h1>XOR 校验包排程演练沙盘</h1>
+  <p class="sub">
+    两条链路各 {{ slot_count }} 个发送槽（每槽 {{ slot_ms }}ms、只容一包）·
+    每组三个等长样例数据包，从最后数据槽之后的空槽补发一份 XOR 校验包 ·
+    同一排程须覆盖无丢包与任一链路上任意一段长度 1～4
+    的连续丢包（数据包、校验包都可能丢）· 缺一个原包用校验恢复，各组须在截止时刻前/当刻收齐
+  </p>
+  <nav class="topnav">
+    <a href="/">链路切换演练</a>
+    <a href="/parity" class="active">XOR 校验排程</a>
+  </nav>
+</header>
+
+<main>
+  <!-- ================= 参数设置 ================= -->
+  <section class="card">
+    <h2>① 参数设置与样例数据</h2>
+    <div class="presets">
+      {% for key, p in presets.items() %}
+      <button class="preset-btn" data-preset="{{ key }}">{{ p.label }}</button>
+      {% endfor %}
+    </div>
+    <form id="cfg-form">
+      <div class="grid4">
+        <label>链路 L1 单向延时 (ms)
+          <input type="number" id="delay_l1_ms" min="0" max="10000" step="50" value="100" required>
+        </label>
+        <label>链路 L2 单向延时 (ms)
+          <input type="number" id="delay_l2_ms" min="0" max="10000" step="50" value="150" required>
+        </label>
+        <label>最长丢包槽数 L（1–4）
+          <input type="number" id="max_burst" min="{{ burst_min }}" max="{{ burst_max }}" step="1" value="2" required>
+        </label>
+        <label>组数量（1–{{ max_groups }}）
+          <span class="stepper">
+            <button type="button" id="group-minus">−</button>
+            <b id="group-count">2</b>
+            <button type="button" id="group-plus">+</button>
+          </span>
+        </label>
+      </div>
+      <div id="group-editor" class="group-editor"></div>
+      <div class="actions">
+        <button type="submit" class="primary" id="run-btn">生成排程并自检</button>
+        <span class="speed" id="replay-speed" hidden>
+          回放速度
+          <button type="button" class="speed-btn" data-speed="1">1×</button>
+          <button type="button" class="speed-btn active" data-speed="4">4×</button>
+          <button type="button" class="speed-btn" data-speed="10">10×</button>
+          <button type="button" class="speed-btn" data-speed="0">瞬时</button>
+        </span>
+      </div>
+      <p id="form-error" class="error" hidden></p>
+    </form>
+  </section>
+
+  <!-- ================= 排程结果 ================= -->
+  <section class="card" id="schedule-card" hidden>
+    <h2>② 完整排程</h2>
+    <div id="schedule-banner"></div>
+    <div id="infeasible-box" hidden>
+      <h3 class="fail-h">不可行原因</h3>
+      <ul id="infeasible-reasons"></ul>
+    </div>
+    <div id="schedule-body" hidden>
+      <h3>槽位网格（列 = 槽号 0–79；实线框 = 数据包，虚线框 = XOR 校验包；颜色区分组）</h3>
+      <div id="slot-grid" class="slot-grid"></div>
+      <div class="legend" id="grid-legend"></div>
+
+      <h3 class="mt">各组排程明细</h3>
+      <div id="group-details"></div>
+
+      <h3 class="mt">排程自检（穷举两条链路所有长度 1..L 的连续丢包段）</h3>
+      <ul id="schedule-checks" class="checks"></ul>
+    </div>
+  </section>
+
+  <!-- ================= 丢包回放 ================= -->
+  <section class="card" id="replay-card" hidden>
+    <h2>③ 丢包回放</h2>
+    <form id="replay-form" class="grid4">
+      <label>丢包链路
+        <select id="loss_link">
+          <option value="">无丢包</option>
+          <option value="L1">L1</option>
+          <option value="L2">L2</option>
+        </select>
+      </label>
+      <label>丢包起始槽
+        <input type="number" id="loss_start" min="0" max="79" step="1" value="0">
+      </label>
+      <label>连续丢包槽数
+        <input type="number" id="loss_len" min="1" max="4" step="1" value="1">
+      </label>
+      <label class="action-label">
+        <button type="submit" class="primary" id="replay-btn">开始回放</button>
+        <button type="button" id="replay-replay" disabled>↺ 重新播放</button>
+      </label>
+    </form>
+    <p id="replay-error" class="error" hidden></p>
+
+    <div id="replay-result" hidden>
+      <h3>回放槽位（红色 = 该段槽位上的包全部丢失；✓ = 已到达）</h3>
+      <div id="replay-grid" class="slot-grid"></div>
+      <small class="muted">虚拟时间 <span id="replay-clock">0</span> ms
+        ｜ 丢包段：<span id="replay-loss-label">无</span></small>
+
+      <h3 class="mt">各组恢复与收齐</h3>
+      <div id="replay-groups"></div>
+
+      <h3 class="mt">事件时间线</h3>
+      <div id="replay-log" class="log"></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <small class="muted">本地演练工具 · 槽时长 50ms · 到达时刻 = 槽号×50ms + 链路单向延时 ·
+    XOR 恢复：缺失原包 = 校验包 ⊕ 其余两个原包</small>
+</footer>
+
+<script>
+window.PARITY_PRESETS = {{ presets | tojson }};
+window.SLOT_COUNT = {{ slot_count }};
+window.SLOT_MS = {{ slot_ms }};
+window.MAX_GROUPS = {{ max_groups }};
+</script>
+<script src="{{ url_for('static', filename='parity.js') }}"></script>
+</body>
+</html>
